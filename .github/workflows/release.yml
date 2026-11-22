@@ -1,18 +1,27 @@
-# v から始まるタグを push すると、Windows 用の onefile exe をビルドして GitHub Release に添付します。
-#   git tag v0.1.0 && git push origin v0.1.0
-# Actions 画面から手動実行（workflow_dispatch）した場合は Release を作らず、exe を Artifact に保存します。
+# Windows 用の onefile exe（PyInstaller）をビルドして GitHub Release に添付します。
+#
+# リリースの作り方（どちらでも同じ結果になります）
+#   1. タグを push する:        git tag v0.1.0 && git push origin v0.1.0
+#   2. Actions 画面から実行する: Actions → Release → Run workflow → version に 0.1.0 と入力
+#      （タグ v0.1.0 は実行したブランチの最新コミットに自動で作られます）
+# version を空欄のまま手動実行した場合は Release を作らず、exe を Artifact に保存します（動作確認用）。
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "リリースするバージョン（例: 0.1.0）。空欄なら Release を作らず exe を Artifact に保存"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
@@ -24,6 +33,32 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+
+      - name: Decide version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            TAG="v${INPUT_VERSION#v}"
+          else
+            TAG=""
+          fi
+          if [[ -n "$TAG" ]]; then
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::バージョンは 1.2.3 や 1.2.3-beta.1 の形式で指定してください（指定値: $TAG）"
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+          else
+            VERSION="0.0.0-dev+${GITHUB_SHA::7}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "バージョン: $VERSION / タグ: ${TAG:-（なし）}"
 
       - uses: actions/setup-python@v6
         with:
@@ -37,24 +72,22 @@ jobs:
 
       - name: Build exe (onefile)
         shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="0.0.0-dev+${GITHUB_SHA::7}"
-          fi
-          python build.py --version "$VERSION"
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: python build.py --version "$VERSION"
 
       - name: Smoke test
         shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          ./dist/ai-worklog.exe --version
+          ./dist/ai-worklog.exe --version | tee version.txt
+          grep -qF "$VERSION" version.txt
           ./dist/ai-worklog.exe --demo --no-open --out smoke.html
           test -s smoke.html
-          grep -q '"version":"' smoke.html
 
-      - name: Upload artifact (manual run)
-        if: github.ref_type != 'tag'
+      - name: Upload artifact (no release)
+        if: steps.ver.outputs.tag == ''
         uses: actions/upload-artifact@v6
         with:
           name: ai-worklog-${{ github.sha }}
@@ -63,18 +96,19 @@ jobs:
             dist/ai-worklog.exe.sha256
 
       - name: Publish GitHub Release
-        if: github.ref_type == 'tag'
+        if: steps.ver.outputs.tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.ver.outputs.tag }}
         run: |
           FILES=(dist/ai-worklog.exe dist/ai-worklog.exe.sha256)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # 同じタグで再実行したときは添付ファイルだけ差し替える
+            # 同じバージョンで再実行したときは添付ファイルだけ差し替える
             gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            OPTS=(--title "$TAG" --generate-notes)
+            OPTS=(--title "$TAG" --generate-notes --target "$GITHUB_SHA")
             [[ "$TAG" == *-* ]] && OPTS+=(--prerelease)   # v1.0.0-beta.1 などはプレリリース扱い
             gh release create "$TAG" "${FILES[@]}" "${OPTS[@]}"
           fi
+          echo "### Release $TAG を公開しました" >> "$GITHUB_STEP_SUMMARY"

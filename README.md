@@ -102,16 +102,21 @@ python build.py --version 0.1.0    # → dist/ai-worklog.exe と dist/ai-worklog
 
 ### リリース手順
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+次のどちらかで実行します。
 
-`v` から始まるタグを push すると、GitHub Actions（`.github/workflows/release.yml`）が Windows 上で次を実行します。
+- **タグを push する**
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+- **Actions 画面から実行する**（スマホの GitHub アプリやブラウザからでも可）
+  Actions → Release → Run workflow → `version` に `0.1.0` と入力。タグ `v0.1.0` は、実行したブランチの最新コミットに自動で作られます
+
+GitHub Actions（`.github/workflows/release.yml`）が Windows 上で次を実行します。
 
 1. テスト
 2. PyInstaller で onefile の `ai-worklog.exe` をビルド（タグのバージョンを埋め込み）
 3. exe を `--version` と `--demo` で起動して動作確認
 4. GitHub Release を作成し、`ai-worklog.exe` と `ai-worklog.exe.sha256` を添付（リリースノートは自動生成。`v1.0.0-beta.1` のように `-` を含むタグはプレリリース）
 
-Actions 画面から手動で実行した場合は Release を作らず、exe を Artifact として保存します。`main` への push と Pull Request では `ci.yml` がテストを実行します（Windows / Ubuntu）。
+`version` を空欄のまま手動実行した場合は Release を作らず、exe を Artifact として保存します（動作確認用）。`main` への push と Pull Request では `ci.yml` がテストを実行します（Windows / Ubuntu）。
