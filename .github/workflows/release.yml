@@ -1,0 +1,80 @@
+# v から始まるタグを push すると、Windows 用の onefile exe をビルドして GitHub Release に添付します。
+#   git tag v0.1.0 && git push origin v0.1.0
+# Actions 画面から手動実行（workflow_dispatch）した場合は Release を作らず、exe を Artifact に保存します。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Test
+        run: python -m unittest discover -s tests -v
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip "pyinstaller>=6,<7"
+
+      - name: Build exe (onefile)
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-dev+${GITHUB_SHA::7}"
+          fi
+          python build.py --version "$VERSION"
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          ./dist/ai-worklog.exe --version
+          ./dist/ai-worklog.exe --demo --no-open --out smoke.html
+          test -s smoke.html
+          grep -q '"version":"' smoke.html
+
+      - name: Upload artifact (manual run)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ai-worklog-${{ github.sha }}
+          path: |
+            dist/ai-worklog.exe
+            dist/ai-worklog.exe.sha256
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          FILES=(dist/ai-worklog.exe dist/ai-worklog.exe.sha256)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # 同じタグで再実行したときは添付ファイルだけ差し替える
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            OPTS=(--title "$TAG" --generate-notes)
+            [[ "$TAG" == *-* ]] && OPTS+=(--prerelease)   # v1.0.0-beta.1 などはプレリリース扱い
+            gh release create "$TAG" "${FILES[@]}" "${OPTS[@]}"
+          fi
